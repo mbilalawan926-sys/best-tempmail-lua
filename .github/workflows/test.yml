@@ -1,0 +1,53 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  mocked:
+    strategy:
+      fail-fast: false
+      matrix:
+        lua: ["5.3", "5.4"]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: sudo apt-get update && sudo apt-get install -y libssl-dev
+      - uses: leafo/gh-actions-lua@v11
+        with:
+          luaVersion: ${{ matrix.lua }}
+      - uses: leafo/gh-actions-luarocks@v5
+      - name: dependencies, from the rockspec
+        run: luarocks make --only-deps best-tempmail-1.0.0-1.rockspec
+      - name: tests against the mock API
+        run: |
+          python3 tests/mock_server.py 8765 &
+          sleep 1
+          lua tests/test_client.lua
+      - name: the rock installs
+        run: luarocks make best-tempmail-1.0.0-1.rockspec && lua -e 'print(require("best_tempmail").VERSION)'
+
+  live:
+    name: live API
+    runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request'
+    steps:
+      - uses: actions/checkout@v5
+      - run: sudo apt-get update && sudo apt-get install -y libssl-dev
+      - uses: leafo/gh-actions-lua@v11
+        with:
+          luaVersion: "5.4"
+      - uses: leafo/gh-actions-luarocks@v5
+      - run: luarocks make --only-deps best-tempmail-1.0.0-1.rockspec
+      - name: the secret must be present
+        env:
+          BTM_API_KEY: ${{ secrets.BEST_TEMPMAIL_KEY }}
+        run: |
+          if [ -z "$BTM_API_KEY" ]; then echo "::error::BEST_TEMPMAIL_KEY is not set on this repository."; exit 1; fi
+      - name: live check
+        env:
+          BTM_API_KEY: ${{ secrets.BEST_TEMPMAIL_KEY }}
+        run: lua examples/live_check.lua
