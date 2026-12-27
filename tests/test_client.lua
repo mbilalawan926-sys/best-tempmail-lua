@@ -159,6 +159,22 @@ test("honours the timeout across several long polls", function()
   if waited() < 2 then error("expected more than one long poll") end
 end)
 
+test("a short 429 during a wait pauses and keeps waiting; a long one raises", function()
+  reset{ route("GET", "/wait", js(429, { error = "Too many concurrent wait requests." }, { ["Retry-After"] = "1" }),
+                               js(200, { message = summary })),
+         route("GET", "/messages", listing()) }
+  local t = socket.gettime()
+  eq(c:wait_for_message(ADDR, 10).id, "m1")
+  if socket.gettime() - t < 0.9 then error("did not pause") end
+  eq(waited(), 2, "/wait calls")
+  reset{ route("GET", "/wait", js(429, { error = "Daily limit reached." }, { ["Retry-After"] = "3600" })),
+         route("GET", "/messages", listing()) }
+  t = socket.gettime()
+  local e = raises("ApiError", function() c:wait_for_message(ADDR, 10) end)
+  eq(e.status, 429)
+  if socket.gettime() - t >= 2 then error("should not have waited") end
+end)
+
 test("wait_for_code raises when no code could be extracted", function()
   reset{ route("GET", "/otp", js(200, { message_id = "m1", code = cjson.null, confidence = "none" })),
          route("GET", "/messages", listing(summary)) }

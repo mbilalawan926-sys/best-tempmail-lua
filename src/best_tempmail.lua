@@ -20,6 +20,8 @@ local M = {
 
 local MAX_SERVER_WAIT = 50
 local POLL_INTERVAL = 2
+local DEFAULT_BACKOFF = 5  -- seconds, when a 429 inside a wait gives no Retry-After
+local MAX_BACKOFF = 30     -- a longer Retry-After is a real limit: raise it
 
 local FILTERS = { "from", "subject", "q", "to", "body", "exclude_from", "exclude_subject",
   "attachment_name", "attachment_type", "has_attachments", "has_code", "has_link", "since", "until" }
@@ -284,19 +286,32 @@ function Client:wait_for_message(address, timeout, filters)
   local start = now()
   local deadline = start + timeout
 
-  local m = first_of(self:_call("GET", path .. "/messages", q))
+  -- A short 429 inside a wait (for example too many waits open on one key)
+  -- means "try again in a moment", not "give up". Longer limits still raise.
+  -- Returns nil after pausing when the server said it is busy.
+  local function attempt(p, query)
+    local ok, res = pcall(self._call, self, "GET", p, query)
+    if ok then return res end
+    local pause = M.is_error(res, "ApiError") and (res.retry_after or DEFAULT_BACKOFF)
+    if not pause or res.status ~= 429 or pause > MAX_BACKOFF then error(res, 0) end
+    local left = deadline - now()
+    if left > 0 then socket.sleep(math.min(left, pause)) end
+    return nil
+  end
+
+  local m = first_of(attempt(path .. "/messages", q))
   if m then return m end
 
   while now() < deadline do
     local left = deadline - now()
     if filtered then
       socket.sleep(math.min(left, POLL_INTERVAL))
-      m = first_of(self:_call("GET", path .. "/messages", q))
+      m = first_of(attempt(path .. "/messages", q))
       if m then return m end
     else
       local secs = math.max(1, math.min(MAX_SERVER_WAIT, math.ceil(left)))
-      local w = self:_call("GET", path .. "/wait", { { "timeout", string.format("%d", secs) } })
-      if w.timed_out ~= true and type(w.message) == "table" then return w.message end
+      local w = attempt(path .. "/wait", { { "timeout", string.format("%d", secs) } })
+      if w and w.timed_out ~= true and type(w.message) == "table" then return w.message end
     end
   end
   raise("NoMessageError", string.format("best-tempmail: no matching message arrived at %s within %.1fs",
